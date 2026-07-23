@@ -49,9 +49,9 @@ type Node struct {
 	node                  v1.Node
 	pods                  map[objectKey]*Pod
 	used                  v1.ResourceList
-	draUsed               map[string]int64 // resource name -> count of devices allocated via DRA
+	draUsed               map[string]int64            // resource name -> count of devices allocated via DRA
 	draClaims             map[string]map[string]int64 // claimUID -> resource name -> device count
-	draSlices             map[string]draSliceAlloc // ResourceSlice name -> advertised DRA device capacity
+	draSlices             map[string]draSliceAlloc    // ResourceSlice name -> advertised DRA device capacity
 	Price                 float64
 	nodeclaimCreationTime time.Time
 }
@@ -60,10 +60,10 @@ func NewNode(n *v1.Node) *Node {
 	node := &Node{
 		node:      *n,
 		pods:      map[objectKey]*Pod{},
-		used:           v1.ResourceList{},
-		draUsed:        map[string]int64{},
-		draClaims:      map[string]map[string]int64{},
-		draSlices:      map[string]draSliceAlloc{},
+		used:      v1.ResourceList{},
+		draUsed:   map[string]int64{},
+		draClaims: map[string]map[string]int64{},
+		draSlices: map[string]draSliceAlloc{},
 	}
 
 	return node
@@ -195,11 +195,24 @@ func (n *Node) Allocatable() v1.ResourceList {
 	for rn, q := range n.node.Status.Allocatable {
 		allocatable[rn] = q.DeepCopy()
 	}
+	// Sum the DRA slice capacity per resource (multiple slices for one driver
+	// partition the same device pool, so they add across slices).
+	draTotals := map[string]int64{}
 	for _, slice := range n.draSlices {
 		if slice.count > 0 {
-			existing := allocatable[v1.ResourceName(slice.resourceName)]
-			existing.Add(k8sresource.MustParse(fmt.Sprintf("%d", slice.count)))
-			allocatable[v1.ResourceName(slice.resourceName)] = existing
+			draTotals[slice.resourceName] += slice.count
+		}
+	}
+	// On some instance types (e.g. Neuron on trn2) the same physical devices
+	// are reported BOTH in node.Status.Allocatable and via a ResourceSlice.
+	// These describe one pool, not two, so take the max rather than summing —
+	// otherwise the denominator (and thus the percentage) is doubled. On trn3
+	// the static allocatable is absent, so the max is just the DRA count.
+	for res, total := range draTotals {
+		rn := v1.ResourceName(res)
+		draQ := k8sresource.MustParse(fmt.Sprintf("%d", total))
+		if existing, ok := allocatable[rn]; !ok || draQ.Cmp(existing) > 0 {
+			allocatable[rn] = draQ
 		}
 	}
 	return allocatable

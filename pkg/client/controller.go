@@ -34,21 +34,21 @@ import (
 )
 
 type Controller struct {
-	kubeClient           *kubernetes.Clientset
-	uiModel              *model.UIModel
-	pricing              pricing.Provider
-	nodeSelector         labels.Selector
-	nodeClaimClient      *rest.RESTClient
-	resourceClaimClient  *rest.RESTClient
+	kubeClient          *kubernetes.Clientset
+	uiModel             *model.UIModel
+	pricing             pricing.Provider
+	nodeSelector        labels.Selector
+	nodeClaimClient     *rest.RESTClient
+	resourceClaimClient *rest.RESTClient
 }
 
 func NewController(kubeClient *kubernetes.Clientset, nodeClaimClient *rest.RESTClient, resourceClaimClient *rest.RESTClient, uiModel *model.UIModel, nodeSelector labels.Selector, pricing pricing.Provider) *Controller {
 	c := &Controller{
 		kubeClient:          kubeClient,
-		uiModel:            uiModel,
-		pricing:            pricing,
-		nodeSelector:       nodeSelector,
-		nodeClaimClient:    nodeClaimClient,
+		uiModel:             uiModel,
+		pricing:             pricing,
+		nodeSelector:        nodeSelector,
+		nodeClaimClient:     nodeClaimClient,
 		resourceClaimClient: resourceClaimClient,
 	}
 	pricing.OnUpdate(c.RefreshNodePrices)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	v1 "k8s.io/api/core/v1"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/awslabs/eks-node-viewer/pkg/model"
@@ -228,5 +229,22 @@ func TestNodeDRAAllocatableDeleteSlice(t *testing.T) {
 
 	if q := node.Allocatable()[neuronResource]; !q.IsZero() {
 		t.Errorf("expected no neuron allocatable after delete, got %s", q.String())
+	}
+}
+
+// On trn2, the same physical Neuron devices are reported BOTH in
+// node.Status.Allocatable and via a DRA ResourceSlice. The two describe one
+// pool, so the merged allocatable must be the max (16), not the sum (32) —
+// otherwise the denominator (and utilization %) is doubled.
+func TestNodeDRAAllocatableStaticAndSlice(t *testing.T) {
+	n := testNode("trn2-node")
+	n.Status.Allocatable = v1.ResourceList{
+		neuronResource: k8sresource.MustParse("16"),
+	}
+	node := model.NewNode(n)
+	node.SetDRASlice("slice-a", neuronResource, 16)
+
+	if got := node.Allocatable()[neuronResource]; got.Value() != 16 {
+		t.Errorf("expected 16 neuron allocatable (max of static and DRA), got %d", got.Value())
 	}
 }
