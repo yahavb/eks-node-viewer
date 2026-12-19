@@ -40,8 +40,10 @@ type objectKey struct {
 // draSliceAlloc records the device capacity a single DRA ResourceSlice
 // advertises: which allocatable resource name it maps to and how many devices.
 type draSliceAlloc struct {
+	driver       string
 	resourceName string
 	count        int64
+	devices      map[string]struct{} // device names in the slice, when known
 }
 type Node struct {
 	mu                    sync.RWMutex
@@ -378,6 +380,38 @@ func (n *Node) SetDRASlice(sliceName, resourceName string, count int64) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.draSlices[sliceName] = draSliceAlloc{resourceName: resourceName, count: count}
+}
+
+// SetDRASliceDevices records the named devices a DRA ResourceSlice from driver
+// advertises for this node under resourceName. Unlike SetDRASlice it keeps the
+// device names, so allocated claim results can later be matched back to the
+// resource they belong to (e.g. only the EFA NICs of a dra.net slice).
+func (n *Node) SetDRASliceDevices(sliceName, driver, resourceName string, devices []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	set := make(map[string]struct{}, len(devices))
+	for _, d := range devices {
+		set[d] = struct{}{}
+	}
+	n.draSlices[sliceName] = draSliceAlloc{driver: driver, resourceName: resourceName, count: int64(len(set)), devices: set}
+}
+
+// DRADeviceResource returns the resource name a device from driver was
+// recorded under by SetDRASliceDevices. sliceSeen reports whether any slice
+// from that driver has been recorded for this node.
+func (n *Node) DRADeviceResource(driver, device string) (resourceName string, found bool, sliceSeen bool) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	for _, slice := range n.draSlices {
+		if slice.driver != driver {
+			continue
+		}
+		sliceSeen = true
+		if _, ok := slice.devices[device]; ok {
+			return slice.resourceName, true, true
+		}
+	}
+	return "", false, sliceSeen
 }
 
 // DeleteDRASlice removes the DRA device capacity advertised by a ResourceSlice.

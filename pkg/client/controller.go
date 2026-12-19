@@ -250,13 +250,51 @@ func (m Controller) startResourceSliceWatch(ctx context.Context, cluster *model.
 	go resourceSliceController.Run(ctx.Done())
 }
 
-// draDriverToResource maps DRA driver names to allocatable resource names.
+// draDriverToResource maps DRA driver names whose every device is one unit of
+// an allocatable resource.
 var draDriverToResource = map[string]string{
 	"neuron.aws.com": "aws.amazon.com/neuron",
 }
 
+const (
+	// efaResource is the name the EFA device plugin uses; DRA EFA devices are
+	// reported under it too so both setups show up as one "efa" column.
+	efaResource = "vpc.amazonaws.com/efa"
+	// draNetDriver publishes every NIC; only the EFA ones count as efa.
+	draNetDriver = "dra.net"
+	efaPCIDevice = "Elastic Fabric Adapter (EFA)"
+)
+
+// isEFADevice reports whether a dra.net device is an EFA NIC.
+func isEFADevice(d resourcev1.Device) bool {
+	attr, ok := d.Attributes[resourcev1.QualifiedName(draNetDriver+"/pciDevice")]
+	return ok && attr.StringValue != nil && *attr.StringValue == efaPCIDevice
+}
+
+// sliceDevices returns the resource name a slice's devices count towards and
+// the names of the devices that count, or false if the driver is not tracked.
+func sliceDevices(slice *resourcev1.ResourceSlice) (string, []string, bool) {
+	var names []string
+	if resourceName, ok := draDriverToResource[slice.Spec.Driver]; ok {
+		for _, d := range slice.Spec.Devices {
+			names = append(names, d.Name)
+		}
+		return resourceName, names, true
+	}
+	if slice.Spec.Driver == draNetDriver {
+		for _, d := range slice.Spec.Devices {
+			if isEFADevice(d) {
+				names = append(names, d.Name)
+			}
+		}
+		return efaResource, names, true
+	}
+	return "", nil, false
+}
+
 // handleResourceSlice records the DRA device capacity a slice advertises for
-// its node, so DRA-only resources (e.g. Neuron on trn3) have a denominator.
+// its node, so DRA-only resources (e.g. Neuron on trn3, EFA via dra.net) have a
+// denominator.
 func (m Controller) handleResourceSlice(cluster *model.Cluster, slice *resourcev1.ResourceSlice) {
 	if slice.Spec.NodeName == nil || *slice.Spec.NodeName == "" {
 		return
@@ -265,14 +303,36 @@ func (m Controller) handleResourceSlice(cluster *model.Cluster, slice *resourcev
 	if !ok {
 		return
 	}
-
-	// Only map drivers we know how to surface; ignore others (e.g. dra.net).
-	resourceName, known := draDriverToResource[slice.Spec.Driver]
+	// Only map drivers we know how to surface; ignore others.
+	resourceName, devices, known := sliceDevices(slice)
 	if !known {
 		return
 	}
+	node.SetDRASliceDevices(slice.Name, slice.Spec.Driver, resourceName, devices)
+}
 
-	node.SetDRASlice(slice.Name, resourceName, int64(len(slice.Spec.Devices)))
+// claimResultResource maps one allocated device to the resource it counts
+// towards on node, or false if it should not be counted.
+func claimResultResource(node *model.Node, driver, device string) (string, bool) {
+	if node != nil {
+		if res, found, _ := node.DRADeviceResource(driver, device); found {
+			return res, true
+		}
+	}
+	if mapped, ok := draDriverToResource[driver]; ok {
+		return mapped, true
+	}
+	if driver == draNetDriver {
+		// Before the node's dra.net slice is seen we cannot tell EFA from other
+		// NICs; EFA is what dra.net is claimed for on these nodes.
+		if node != nil {
+			if _, _, seen := node.DRADeviceResource(driver, device); seen {
+				return "", false
+			}
+		}
+		return efaResource, true
+	}
+	return driver, true
 }
 
 // handleResourceSliceDelete removes the DRA device capacity a slice advertised.
@@ -298,9 +358,10 @@ func (m Controller) handleResourceClaim(cluster *model.Cluster, claim *resourcev
 		if nodeName == "" {
 			continue
 		}
-		resourceName := result.Driver
-		if mapped, ok := draDriverToResource[result.Driver]; ok {
-			resourceName = mapped
+		node, _ := cluster.GetNodeByName(nodeName)
+		resourceName, counted := claimResultResource(node, result.Driver, result.Device)
+		if !counted {
+			continue
 		}
 		if nodeDeviceCounts[nodeName] == nil {
 			nodeDeviceCounts[nodeName] = map[string]int64{}

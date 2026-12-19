@@ -248,3 +248,29 @@ func TestNodeDRAAllocatableStaticAndSlice(t *testing.T) {
 		t.Errorf("expected 16 neuron allocatable (max of static and DRA), got %d", got.Value())
 	}
 }
+
+const efaResource = "vpc.amazonaws.com/efa"
+
+// EFA NICs advertised by a dra.net slice surface as efa allocatable, and claim
+// results can be matched back to them by device name.
+func TestNodeDRASliceDevicesEFA(t *testing.T) {
+	node := model.NewNode(testNode("trn2-node"))
+
+	if _, _, seen := node.DRADeviceResource("dra.net", "pci-0000-56-00-0"); seen {
+		t.Fatalf("expected no dra.net slice seen yet")
+	}
+
+	node.SetDRASliceDevices("slice-net", "dra.net", efaResource, []string{"pci-0000-56-00-0", "pci-0000-4b-00-0"})
+
+	q := node.Allocatable()[efaResource]
+	if got := q.Value(); got != 2 {
+		t.Errorf("expected 2 efa devices allocatable, got %d", got)
+	}
+	res, found, seen := node.DRADeviceResource("dra.net", "pci-0000-56-00-0")
+	if !found || !seen || res != efaResource {
+		t.Errorf("expected EFA device to map to %s, got %q found=%v seen=%v", efaResource, res, found, seen)
+	}
+	if _, found, seen := node.DRADeviceResource("dra.net", "eth0"); found || !seen {
+		t.Errorf("expected non-EFA device to be unmatched with slice seen, got found=%v seen=%v", found, seen)
+	}
+}

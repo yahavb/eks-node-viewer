@@ -131,8 +131,8 @@ func (u *UIModel) writeNodeInfo(n *Node, w io.Writer, resources []v1.ResourceNam
 	firstLine := true
 	resNameLen := 0
 	for _, res := range resources {
-		if len(res) > resNameLen {
-			resNameLen = len(res)
+		if len(resourceLabel(res)) > resNameLen {
+			resNameLen = len(resourceLabel(res))
 		}
 	}
 	for _, res := range resources {
@@ -149,7 +149,7 @@ func (u *UIModel) writeNodeInfo(n *Node, w io.Writer, resources []v1.ResourceNam
 				priceLabel = ""
 			}
 			maxPods, _ := allocatable.Pods().AsInt64()
-			fmt.Fprintf(w, "%s\t%s\t%s\t(%d/%d pods)\t%s%s", n.Name(), res, u.progress.ViewAs(pct), n.NumPods(), maxPods, n.InstanceType(), priceLabel)
+			fmt.Fprintf(w, "%s\t%s\t%s\t(%d/%d pods)\t%s%s", n.Name(), resourceLabel(res), u.progress.ViewAs(pct), n.NumPods(), maxPods, n.InstanceType(), priceLabel)
 
 			// node compute type
 			if n.IsOnDemand() {
@@ -194,7 +194,7 @@ func (u *UIModel) writeNodeInfo(n *Node, w io.Writer, resources []v1.ResourceNam
 			}
 
 		} else {
-			fmt.Fprintf(w, " \t%s\t%s\t\t\t\t\t", res, u.progress.ViewAs(pct))
+			fmt.Fprintf(w, " \t%s\t%s\t\t\t\t\t", resourceLabel(res), u.progress.ViewAs(pct))
 			for range u.extraLabels {
 				fmt.Fprintf(w, "\t")
 			}
@@ -233,10 +233,10 @@ func (u *UIModel) writeClusterSummary(resources []v1.ResourceName, stats Stats, 
 		}
 		if firstLine {
 			enPrinter.Fprintf(w, "%d nodes\t(%10s/%s)\t%s\t%s\t%s\t%s\n",
-				stats.NumNodes, used.String(), allocatable.String(), pctUsedStr, res, u.progress.ViewAs(pctUsed/100.0), clusterPrice)
+				stats.NumNodes, used.String(), allocatable.String(), pctUsedStr, resourceLabel(res), u.progress.ViewAs(pctUsed/100.0), clusterPrice)
 		} else {
 			enPrinter.Fprintf(w, " \t%s/%s\t%s\t%s\t%s\t\n",
-				used.String(), allocatable.String(), pctUsedStr, res, u.progress.ViewAs(pctUsed/100.0))
+				used.String(), allocatable.String(), pctUsedStr, resourceLabel(res), u.progress.ViewAs(pctUsed/100.0))
 		}
 		firstLine = false
 	}
@@ -281,11 +281,31 @@ func (u *UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return u, cmd
 }
 
+// resourceAliases lets short names be passed to --resources.
+var resourceAliases = map[string]v1.ResourceName{
+	"neuron": "aws.amazon.com/neuron",
+	"efa":    "vpc.amazonaws.com/efa",
+}
+
 func (u *UIModel) SetResources(resources []string) {
 	u.cluster.resources = nil
 	for _, r := range resources {
-		u.cluster.resources = append(u.cluster.resources, v1.ResourceName(r))
+		rn := v1.ResourceName(r)
+		if full, ok := resourceAliases[r]; ok {
+			rn = full
+		}
+		u.cluster.resources = append(u.cluster.resources, rn)
 	}
+}
+
+// resourceLabel is the short name shown for a resource: the part after the
+// last "/" (aws.amazon.com/neuron -> neuron, vpc.amazonaws.com/efa -> efa).
+func resourceLabel(res v1.ResourceName) string {
+	s := string(res)
+	if i := strings.LastIndex(s, "/"); i >= 0 {
+		return s[i+1:]
+	}
+	return s
 }
 
 func makeNodeSorter(nodeSort string) func(lhs *Node, rhs *Node) bool {
